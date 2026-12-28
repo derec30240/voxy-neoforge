@@ -28,6 +28,10 @@ sourceSets {
             exclude 'me/cortex/voxy/client/config/VoxyConfigMenu.java'
             exclude 'me/cortex/voxy/client/config/IConfigPageSetter.java'
 
+            // Sodium 0.8.15 removed the legacy GUI options API used by SodiumOptionsAPI.
+            // The optional page is not available in the target instance, so keep it out of the build.
+            exclude 'me/cortex/voxy/client/config/VoxySodiumOptions.java'
+
             // ModMenu integration (Fabric-only)
             exclude 'me/cortex/voxy/client/config/ModMenuIntegration.java'
 
@@ -173,6 +177,11 @@ if (!isInGHA) {
     }
 }
 
+configurations {
+    // Sodium 0.8.15 is published as a JarJar wrapper; the actual mod classes live in a nested jar.
+    sodiumWrapper
+}
+
 dependencies {
     // To change the versions see the gradle.properties file
     implementation "net.neoforged:neoforge:${project.neoforge_version}"
@@ -180,18 +189,17 @@ dependencies {
     // Forgified Fabric API for compatibility (includes Fabric Loader API)
     implementation "org.sinytra.forgified-fabric-api:forgified-fabric-api:${project.forgified_fabric_version}"
 
-    // Sodium for NeoForge (0.6.13 - latest for MC 1.21.1)
-    implementation "maven.modrinth:sodium:mc1.21.1-0.6.13-neoforge"
+    // Sodium for NeoForge (0.8.15, matching the target 1.21.1 instance).
+    // The outer artifact is a JarJar wrapper; extract its nested core jar for javac via extractSodiumCore.
+    sodiumWrapper "maven.modrinth:sodium:mc1.21.1-0.8.15-neoforge"
+    compileOnly files(layout.buildDirectory.file('extracted-dependencies/sodium-core-0.8.15.jar'))
 
     // Lithium for NeoForge (0.15.1 - latest for MC 1.21.1)
     implementation("maven.modrinth:lithium:mc1.21.1-0.15.1-neoforge")
 
-    // SodiumOptionsAPI for Video Settings integration
-    // Provides event API to add custom pages to Sodium's options GUI
-    compileOnly("maven.modrinth:sodium-options-api:neoforge-1.21.1-1.0.10")
-
-    // Reese's Sodium Options - required by SodiumOptionsAPI
-    compileOnly("maven.modrinth:reeses-sodium-options:mc1.21.3-1.8.0+neoforge")
+    // SodiumOptionsAPI and Reese's Sodium Options are not declared here:
+    // their legacy Sodium GUI options API is not present in Sodium 0.8.15.
+    // Voxy's NeoForge config screen remains available.
 
     // Optional mod dependencies - commented out for initial port
     // TODO: Add NeoForge versions when available
@@ -201,6 +209,34 @@ dependencies {
     //compileOnly("maven.modrinth:chunky:1.4.54-neoforge")
     //compileOnly("maven.modrinth:vivecraft:1.21.9-1.3.2-neoforge")
     //compileOnly("maven.modrinth:flashback:rNCr1Rbs")
+}
+
+def sodiumOuterJar = configurations.sodiumWrapper
+def sodiumCoreJar = layout.buildDirectory.file('extracted-dependencies/sodium-core-0.8.15.jar')
+tasks.register('extractSodiumCore') {
+    description = 'Extracts the nested Sodium core jar from the JarJar wrapper for compilation'
+    group = 'build setup'
+    inputs.files(sodiumOuterJar)
+    outputs.file(sodiumCoreJar)
+    doLast {
+        def wrapper = sodiumOuterJar.singleFile
+        def target = sodiumCoreJar.get().asFile
+        target.parentFile.mkdirs()
+        new java.util.zip.ZipFile(wrapper).withCloseable { zip ->
+            def entry = zip.entries().find {
+                it.name.startsWith('META-INF/jarjar/') && it.name.endsWith('-mod.jar') && it.name.contains('sodium-neoforge')
+            }
+            if (entry == null) {
+                throw new GradleException("No nested Sodium core jar found in ${wrapper}")
+            }
+            target.withOutputStream { out ->
+                zip.getInputStream(entry).withCloseable { input -> input.transferTo(out) }
+            }
+        }
+    }
+}
+tasks.named('compileJava').configure {
+    dependsOn 'extractSodiumCore'
 }
 
 
